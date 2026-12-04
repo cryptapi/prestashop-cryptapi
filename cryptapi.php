@@ -39,7 +39,7 @@ class cryptapi extends PaymentModule
     {
         $this->name = 'cryptapi';
         $this->tab = 'payments_gateways';
-        $this->version = '1.5.1';
+        $this->version = '1.5.2';
         $this->ps_versions_compliancy = ['min' => '1.7', 'max' => '9.99.99'];
         $this->author = 'CryptAPI';
         $this->controllers = ['state', 'validation', 'callback', 'success', 'cronjob', 'fee'];
@@ -265,10 +265,13 @@ class cryptapi extends PaymentModule
     {
         $db = Db::getInstance();
 
+        // Null when the API can't be reached. Keep the null for the hidden
+        // coins_cache field (the save refuses it) and loop over $coin_list.
         $cryptocurrencies_api = CryptAPIHelper::get_supported_coins();
+        $coin_list = $cryptocurrencies_api ?: [];
         $cryptocurrencies = [];
 
-        foreach ($cryptocurrencies_api as $ticker => $coin) {
+        foreach ($coin_list as $ticker => $coin) {
             $cryptocurrencies[] = [
                 'id_option' => $ticker,
                 'name' => $coin,
@@ -708,7 +711,7 @@ class cryptapi extends PaymentModule
             ],
         ];
 
-        foreach ($cryptocurrencies_api as $ticker => $coin) {
+        foreach ($coin_list as $ticker => $coin) {
             $form['form']['input'][] = [
                 'type' => 'text',
                 'label' => $coin . ' Address',
@@ -781,12 +784,17 @@ class cryptapi extends PaymentModule
             $helper->fields_value['cryptapi_coins[]'] = json_decode($coins_db['coins'], true);
         }
 
-        foreach ($cryptocurrencies_api as $ticker => $coin) {
+        foreach ($coin_list as $ticker => $coin) {
             $key = cryptapi::coinAddressConfigKey($ticker);
             $helper->fields_value[$key] = Tools::getValue($key, Configuration::get($key));
         }
 
-        return $this->displayDomainNotice() . $helper->generateForm([$form]);
+        $warning = '';
+        if (empty($coin_list)) {
+            $warning = $this->displayWarning($this->l('Could not load the cryptocurrency list from CryptAPI. Reload this page in a few minutes before saving.', '', 'en'));
+        }
+
+        return $warning . $this->displayDomainNotice() . $helper->generateForm([$form]);
     }
 
     /**
