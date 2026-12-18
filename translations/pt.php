@@ -21,8 +21,6 @@ $_MODULE['<{cryptapi}prestashop>cryptapi_832b6b442a3edd77e26e50aac542830c'] = 'A
 $_MODULE['<{cryptapi}prestashop>cryptapi_fc261ec4cf0078e3d9046dbb94e4fa78'] = 'Mostrar a marca CryptAPI:';
 $_MODULE['<{cryptapi}prestashop>cryptapi_e732719d04a9fbfa3e360c0df1c926ea'] = 'Mostre o logótipo da CryptAPI por baixo do código QR';
 $_MODULE['<{cryptapi}prestashop>cryptapi_8d7bc311f508657c4496fe298e4196ff'] = 'Código QR para mostrar:';
-$_MODULE['<{cryptapi}prestashop>cryptapi_235a69a193c2a6573396f72b821ab490'] = 'Código QR por padrão:';
-$_MODULE['<{cryptapi}prestashop>cryptapi_598660f39c948cfd2fa4427cf408f6b6'] = 'Mostrar o código QR por padrão';
 $_MODULE['<{cryptapi}prestashop>cryptapi_262436023b58b940da3770639ed9f57a'] = 'Tamanho do código QR';
 $_MODULE['<{cryptapi}prestashop>cryptapi_ae2169e6f3037bc9a8aa47cdfbfa908a'] = 'Esquema de cores:';
 $_MODULE['<{cryptapi}prestashop>cryptapi_bc1a6a3318dd67cb55ebe9a0eaa14953'] = 'Seleciona o esquema de cores do plug-in para corresponder ao seu site (Claro, Escuro e Automático para detectá-lo automaticamente) ';
@@ -69,7 +67,6 @@ $_MODULE['<{cryptapi}prestashop>payment_success_5e10d5b417a07f3c940e6ce75e7a54ad
 $_MODULE['<{cryptapi}prestashop>payment_success_2664f03ac6b8bb9eee4287720e407db3'] = 'ENDEREÇO';
 $_MODULE['<{cryptapi}prestashop>payment_success_ae0ed10ea1f2ef22c5d59d7beac87ac1'] = 'Mostrar o código QR com valor';
 $_MODULE['<{cryptapi}prestashop>payment_success_11a76ce140c5a6259da5cbfe5de37e58'] = 'COM VALOR';
-$_MODULE['<{cryptapi}prestashop>payment_success_6fbd8be49527dd609be31b419fb9b197'] = 'POR FAVOR ENVIE';
 $_MODULE['<{cryptapi}prestashop>payment_success_e8606d021da140a92c7eba8d9b8af84f'] = 'COPIAR';
 $_MODULE['<{cryptapi}prestashop>payment_success_06db16ec6fe59e707bdc9e442c9349fd'] = 'COPIADO!';
 $_MODULE['<{cryptapi}prestashop>payment_success_260e6858b2ea49ea9f54d28df745324b'] = 'Até agora enviou';
@@ -80,9 +77,6 @@ $_MODULE['<{cryptapi}prestashop>payment_success_33067e7a52147b755115d37daf82b5e3
 $_MODULE['<{cryptapi}prestashop>payment_success_38c7ebb8372159e615d954484f241dc1'] = 'um momento';
 $_MODULE['<{cryptapi}prestashop>payment_success_7694935158f28038ea9211da282c3812'] = 'A encomenda será cancelada em menos de um minuto.';
 $_MODULE['<{cryptapi}prestashop>payment_success_9db30846ef54994ef9758c2e4d083370'] = 'A encomenda será válida por';
-$_MODULE['<{cryptapi}prestashop>payment_success_08948e3e0d2b3105d632d434983d021d'] = 'Mostrar o código QR';
-$_MODULE['<{cryptapi}prestashop>payment_success_393077688ae8f1ce88445932bbef28b6'] = 'Abra o código QR';
-$_MODULE['<{cryptapi}prestashop>payment_success_718fcdc09ba827a251bd0bdc4bff34e0'] = 'Fechar o código QR';
 $_MODULE['<{cryptapi}prestashop>payment_success_657e6fc1c8afba46b6e9e3bbe6eaf689'] = 'Seu pagamento está sendo processado!';
 $_MODULE['<{cryptapi}prestashop>payment_success_79106f1c6ba8768ac48097b8fe370391'] = 'O processamento pode levar algum tempo dependendo do blockchain.';
 $_MODULE['<{cryptapi}prestashop>payment_success_39a1d9717c530d25baa7e95ed03839d1'] = 'Seu pagamento foi confirmado!';
@@ -93,4 +87,8 @@ $_MODULE['<{cryptapi}prestashop>payment_success_93065333867943ab1a1881b7983fb85d
 $_MODULE['<{cryptapi}prestashop>payment_success_8b36249c00d04fa8cf0ee475d1e21078'] = 'Aguardando Pagamento';
 $_MODULE['<{cryptapi}prestashop>payment_success_ab70cde49dde10650a739d9d6b993c5b'] = 'Aguardando por confirmação da rede';
 $_MODULE['<{cryptapi}prestashop>payment_success_385bd916f56ffa447cd78984f983c93c'] = 'Pagamento confirmado';
+$_MODULE['<{cryptapi}prestashop>payment_success_8ebeb3f30c4be1583603b67072ac9ffe'] = 'De momento não conseguimos verificar o estado do seu pagamento. Se já pagou, o seu pagamento será registado normalmente. Mantenha esta página aberta ou atualize-a dentro de instantes.';
+$_MODULE['<{cryptapi}prestashop>payment_success_a5eda59c70d9aec5486e0fa42b8596b7'] = 'Conclua o pagamento com os dados abaixo.';
+$_MODULE['<{cryptapi}prestashop>payment_success_b198325ddab93681565599f5e5189239'] = 'Valor mínimo por transação:';
+$_MODULE['<{cryptapi}prestashop>payment_success_849494f0e859602303c38aca7a71bb93'] = 'Nota: Se estiver a usar uma exchange, por favor adicione a taxa da exchange ao valor enviado. As exchanges geralmente deduzem a taxa do valor enviado.';
 $_MODULE['<{cryptapi}prestashop>cryptapi_36b5a26db99f0b4d2bbf9ea56a577bed'] = 'Pagar com CryptAPI';

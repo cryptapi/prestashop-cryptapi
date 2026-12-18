@@ -79,6 +79,12 @@ class CryptAPIStateModuleFrontController extends ModuleFrontController
                 'total_paid' => $order->total_paid,
                 'current_state' => $order->getCurrentState(),
             ]);
+
+            // The tick may have restarted the interval, so send the new time left.
+            $fresh = json_decode((string) cryptapi::getPaymentResponse($orderId), true);
+            if (isset($fresh['cryptapi_last_price_update'])) {
+                $counterCalc = (int) $fresh['cryptapi_last_price_update'] + (int) Configuration::get('cryptapi_refresh_value_interval') - time();
+            }
         }
 
         if (bccomp($remainingPending, $min_tx, 8) <= 0 && bccomp($remainingPending, '0', 8) > 0) {
@@ -91,23 +97,31 @@ class CryptAPIStateModuleFrontController extends ModuleFrontController
             $remainingPending = '0';
         }
 
+        // Fiat amounts are in the order's currency, not the shop's default one.
+        $currencyCode = strtoupper(cryptapi::orderCurrencyCode($order));
+
         $params = [
             'is_paid' => $paid,
             'is_pending' => $cryptapiPending,
+            // The "complete your payment" line shows only while the order waits for payment.
+            'prompt_order_eligible' => (int) $order->getCurrentState() === (int) Configuration::get(cryptapi::CRYPTAPI_WAITING) && (float) $metaData['cryptapi_total_fiat'] > 0,
             'qr_code_value' => $metaData['cryptapi_qr_code_value'],
-            'canceled' => (int) $order->getCurrentOrderState()->id === (int) Configuration::get('PS_OS_CANCELED') ? 1 : 0,
+            'cancelled' => (int) $order->getCurrentOrderState()->id === (int) Configuration::get('PS_OS_CANCELED') ? 1 : 0,
             'coin' => strtoupper($metaData['cryptapi_currency']),
             'show_min_fee' => $showMinFee,
             'order_history' => $historyDb,
-            'counter' => (string) $counterCalc,
+            'counter' => (string) max(0, $counterCalc),
             'crypto_total' => (string) $metaData['cryptapi_total'],
             'already_paid' => $alreadyPaid,
             'remaining' => $remainingPending,
-            'fiat_remaining' => $remainingFiat,
+            'fiat_remaining' => $remainingFiat . ' ' . $currencyCode,
             'already_paid_fiat' => $alreadyPaidFiat,
-            'fiat_symbol' => Currency::getDefaultCurrency()->symbol,
+            'fiat_symbol_left' => '',
+            'fiat_symbol_right' => ' ' . $currencyCode,
         ];
 
+        header('Content-Type: application/json');
+        header('Cache-Control: no-store');
         exit(json_encode($params));
     }
 }

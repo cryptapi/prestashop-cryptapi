@@ -39,7 +39,7 @@ class cryptapi extends PaymentModule
     {
         $this->name = 'cryptapi';
         $this->tab = 'payments_gateways';
-        $this->version = '1.5.2';
+        $this->version = '2.0.0';
         $this->ps_versions_compliancy = ['min' => '1.7', 'max' => '9.99.99'];
         $this->author = 'CryptAPI';
         $this->controllers = ['state', 'validation', 'callback', 'success', 'cronjob', 'fee'];
@@ -134,7 +134,6 @@ class cryptapi extends PaymentModule
             $show_branding = (string) Tools::getValue('cryptapi_show_branding');
             $add_blockchain_fee = (string) Tools::getValue('cryptapi_add_blockchain_fee');
             $fee_order_percentage = (string) Tools::getValue('cryptapi_fee_order_percentage');
-            $qrcode_default = (string) Tools::getValue('cryptapi_qrcode_default');
             $qrcode_setting = (string) Tools::getValue('cryptapi_qrcode_setting');
             $color_scheme = (string) Tools::getValue('cryptapi_color_scheme');
             $disable_conversion = (string) Tools::getValue('cryptapi_disable_conversion');
@@ -234,7 +233,6 @@ class cryptapi extends PaymentModule
                 $ok = Configuration::updateValue('cryptapi_add_blockchain_fee', $add_blockchain_fee) && $ok;
                 $ok = Configuration::updateValue('cryptapi_fee_order_percentage', $fee_order_percentage) && $ok;
                 $ok = Configuration::updateValue('cryptapi_show_branding', $show_branding) && $ok;
-                $ok = Configuration::updateValue('cryptapi_qrcode_default', $qrcode_default) && $ok;
                 $ok = Configuration::updateValue('cryptapi_qrcode_setting', $qrcode_setting) && $ok;
                 $ok = Configuration::updateValue('cryptapi_color_scheme', $color_scheme) && $ok;
                 $ok = Configuration::updateValue('cryptapi_qrcode_size', $qrcode_size) && $ok;
@@ -519,26 +517,6 @@ class cryptapi extends PaymentModule
                         ],
                     ],
                     [
-                        'type' => 'select',
-                        'label' => $this->l('QR Code by default:', '', 'en'),
-                        'desc' => $this->l('Show the QR Code by default', '', 'en'),
-                        'name' => 'cryptapi_qrcode_default',
-                        'options' => [
-                            'query' => [
-                                [
-                                    'id_option' => 1,
-                                    'name' => $this->trans('Yes', [], 'Admin.Global'),
-                                ],
-                                [
-                                    'id_option' => 0,
-                                    'name' => $this->trans('No', [], 'Admin.Global'),
-                                ],
-                            ],
-                            'id' => 'id_option',
-                            'name' => 'name',
-                        ],
-                    ],
-                    [
                         'type' => 'text',
                         'label' => $this->l('QR Code size', '', 'en'),
                         'name' => 'cryptapi_qrcode_size',
@@ -754,7 +732,6 @@ class cryptapi extends PaymentModule
         $cryptapi_add_blockchain_fee = Tools::getValue('cryptapi_add_blockchain_fee', Configuration::get('cryptapi_add_blockchain_fee'));
         $cryptapi_fee_order_percentage = Tools::getValue('cryptapi_fee_order_percentage', Configuration::get('cryptapi_fee_order_percentage'));
         $cryptapi_show_branding = Tools::getValue('cryptapi_show_branding', Configuration::get('cryptapi_show_branding'));
-        $cryptapi_qrcode_default = Tools::getValue('cryptapi_qrcode_default', Configuration::get('cryptapi_qrcode_default'));
         $cryptapi_color_scheme = Tools::getValue('cryptapi_color_scheme', Configuration::get('cryptapi_color_scheme'));
         $cryptapi_refresh_value_interval = Tools::getValue('cryptapi_refresh_value_interval', Configuration::get('cryptapi_refresh_value_interval'));
         $cryptapi_order_cancelation_timeout = Tools::getValue('cryptapi_order_cancelation_timeout', Configuration::get('cryptapi_order_cancelation_timeout'));
@@ -769,7 +746,6 @@ class cryptapi extends PaymentModule
         $helper->fields_value['cryptapi_add_blockchain_fee'] = is_bool($cryptapi_add_blockchain_fee) ? 0 : $cryptapi_add_blockchain_fee;
         $helper->fields_value['cryptapi_fee_order_percentage'] = empty($cryptapi_fee_order_percentage) && $cryptapi_fee_order_percentage !== 0 ? '0' : $cryptapi_fee_order_percentage;
         $helper->fields_value['cryptapi_show_branding'] = is_bool($cryptapi_show_branding) ? 1 : $cryptapi_show_branding;
-        $helper->fields_value['cryptapi_qrcode_default'] = is_bool($cryptapi_qrcode_default) ? 1 : $cryptapi_qrcode_default;
         $helper->fields_value['cryptapi_color_scheme'] = $cryptapi_color_scheme;
         $helper->fields_value['cryptapi_refresh_value_interval'] = empty($cryptapi_refresh_value_interval) ? '0' : $cryptapi_refresh_value_interval;
         $helper->fields_value['cryptapi_order_cancelation_timeout'] = empty($cryptapi_order_cancelation_timeout) ? '0' : $cryptapi_order_cancelation_timeout;
@@ -1220,8 +1196,8 @@ class cryptapi extends PaymentModule
 
     /**
      * Re-quotes an unpaid order once its refresh interval has passed. The
-     * status poll calls this every 2 s without waiting for the previous
-     * answer, and the cron job calls it too, so:
+     * status poll calls this every 5 s, from each page the shopper has open,
+     * and the cron job calls it too, so:
      * - one re-quote per order at a time (GET_LOCK with no wait: a busy poll
      *   skips it; NULL, no lock function, carries on);
      * - the slot (cryptapi_last_price_update) is claimed before any API call;

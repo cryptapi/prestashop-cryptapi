@@ -221,6 +221,14 @@ The easiest and fastest way is via our live chat on our [website](https://crypta
 #### 1.5.2
 * Bugfixes
 
+#### 2.0.0
+* Redesigned payment page
+* QR codes now appear automatically
+* Improved payment status and transaction history updates
+* The payment page no longer needs jQuery
+* Translation updates
+
 ### Upgrade Notice
-* No breaking changes
+* From 2.0.0, the "QR Code by default" setting is gone. QR codes now appear automatically while payment is due.
+* If your theme has its own copy of `payment_success.tpl`, update it from the one in 2.0.0.
 * From 1.5.0, the settings page shows a domain verification notice until you click "I've verified my domain, hide this notice". If you haven't verified your domain yet, see [Do I need to verify my domain?](#do-i-need-to-verify-my-domain)
