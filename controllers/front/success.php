@@ -38,7 +38,7 @@ class CryptAPISuccessModuleFrontController extends ModuleFrontController
         }
 
         $refresh_value_interval = (int) Configuration::get('cryptapi_refresh_value_interval');
-        $order_cancelation_timeout = (int) Configuration::get('cryptapi_order_cancelation_timeout');
+        $order_cancelation_timeout = cryptapi::orderTimeout();
 
         $allowed_to_value = [
             'btc',
@@ -53,7 +53,7 @@ class CryptAPISuccessModuleFrontController extends ModuleFrontController
         $crypto_allowed_value = in_array($crypto_coin, $allowed_to_value, true);
 
         $conversion_timer = max(0, (int) $metaData['cryptapi_last_price_update'] + $refresh_value_interval - time());
-        $cancel_timer = max(0, (int) $metaData['cryptapi_order_created'] + $order_cancelation_timeout - time());
+        $cancel_timer = max(0, (int) cryptapi::paymentDeadline($metaData) - time());
 
         // The coin's full name for the heading; the ticker if the saved list lacks it.
         $coin_names = json_decode((string) Configuration::get('cryptapi_coins_cache'), true);

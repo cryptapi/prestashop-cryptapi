@@ -228,6 +228,9 @@ The easiest and fastest way is via our live chat on our [website](https://crypta
 * The payment page no longer needs jQuery
 * Translation updates
 
+#### 2.0.1
+* Bugfixes
+
 ### Upgrade Notice
 * From 2.0.0, the "QR Code by default" setting is gone. QR codes now appear automatically while payment is due.
 * If your theme has its own copy of `payment_success.tpl`, update it from the one in 2.0.0.

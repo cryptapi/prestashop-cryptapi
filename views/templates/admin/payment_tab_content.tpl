@@ -16,6 +16,9 @@
  * @license    http://opensource.org/licenses/afl-3.0.php  Academic Free License (AFL 3.0)
 *}
 <div class="tab-pane d-print-block fade show active" id="cryptapiHistoryTabContent" role="tabpanel" aria-labelledby="cryptapiHistoryTab">
+    {if $expired}
+        <div class="alert alert-warning">{l s='The time to pay ran out before the order was fully paid, so it was not marked as paid. Please review the payments received.' mod='cryptapi'}</div>
+    {/if}
     <ul style="list-style: none; padding: 0; margin: 0;">
         {foreach $history as $key => $data}
             <li>

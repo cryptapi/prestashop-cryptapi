@@ -497,6 +497,7 @@
                     data.prompt_order_eligible === true &&
                     isValidFlag(data.is_paid) && !isTruthyFlag(data.is_paid) &&
                     isValidFlag(data.cancelled) && !isTruthyFlag(data.cancelled) &&
+                    !isTruthyFlag(data.expired) &&
                     isValidFlag(data.is_pending) && !isTruthyFlag(data.is_pending) &&
                     isDisplayAmount(data.remaining) && Number(data.remaining) > 0;
                 paymentPrompt.hidden = !showPrompt;
@@ -542,7 +543,13 @@
                 return;
             }
 
-            if (isTruthyFlag(data.cancelled)) {
+            // Expired: the time to pay ran out before the order was fully paid.
+            const isCancelled = isTruthyFlag(data.cancelled);
+            if (isCancelled || isTruthyFlag(data.expired)) {
+                if (!isCancelled && paymentCancelled && data.expired_message) {
+                    const message = paymentCancelled.querySelector('h2');
+                    if (message) message.textContent = String(data.expired_message);
+                }
                 stopAll();
                 clearStateTimer();
                 currentState = 'cancelled';
@@ -559,7 +566,7 @@
             if (isTruthyFlag(data.is_pending)) {
                 if (waitingPayment) waitingPayment.classList.add('done');
                 if (waitingNetwork) waitingNetwork.classList.add('done');
-                removeAll(panel, '.ca_loader, .ca_notification_cancel');
+                removeAll(panel, '.ca_loader');
                 if (currentState !== 'pending') {
                     clearStateTimer();
                     currentState = 'pending';
@@ -598,7 +605,6 @@
             ) {
                 const receivedNotice = panel.querySelector('.ca_notification_payment_received');
                 if (receivedNotice) receivedNotice.style.display = 'block';
-                removeAll(panel, '.ca_notification_cancel');
 
                 const amountEl = panel.querySelector('.ca_notification_amount');
                 if (amountEl) {

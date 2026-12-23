@@ -39,7 +39,7 @@ class cryptapi extends PaymentModule
     {
         $this->name = 'cryptapi';
         $this->tab = 'payments_gateways';
-        $this->version = '2.0.0';
+        $this->version = '2.0.1';
         $this->ps_versions_compliancy = ['min' => '1.7', 'max' => '9.99.99'];
         $this->author = 'CryptAPI';
         $this->controllers = ['state', 'validation', 'callback', 'success', 'cronjob', 'fee'];
@@ -591,7 +591,8 @@ class cryptapi extends PaymentModule
                     [
                         'type' => 'select',
                         'label' => $this->l('Order cancelation timeout:', '', 'en'),
-                        'desc' => sprintf($this->l('Selects the amount of time the user has to pay for the order. %1$s When this time is over, order will be marked as "Canceled" and every paid value will be ignored. %1$s %2$s Notice: %3$s If the user still sends money to the generated address. Value will still be redirected to you.', '', 'en'), '<br/>', '<strong>', '</strong>'),
+                        'desc' => sprintf($this->l('Selects the amount of time the user has to pay for the order. %1$s When this time is over, order will be marked as "Canceled" and every paid value will be ignored. %1$s %2$s Notice: %3$s If the user still sends money to the generated address. Value will still be redirected to you.', '', 'en'), '<br/>', '<strong>', '</strong>')
+                            . '<br/>' . $this->l('A partly paid order is not cancelled: its price stops updating and it waits for your review. With "Never", customers can wait for a better rate before paying the rest, at your own risk.', '', 'en'),
                         'required' => true,
                         'name' => 'cryptapi_order_cancelation_timeout',
                         'options' => [
@@ -748,7 +749,7 @@ class cryptapi extends PaymentModule
         $helper->fields_value['cryptapi_show_branding'] = is_bool($cryptapi_show_branding) ? 1 : $cryptapi_show_branding;
         $helper->fields_value['cryptapi_color_scheme'] = $cryptapi_color_scheme;
         $helper->fields_value['cryptapi_refresh_value_interval'] = empty($cryptapi_refresh_value_interval) ? '0' : $cryptapi_refresh_value_interval;
-        $helper->fields_value['cryptapi_order_cancelation_timeout'] = empty($cryptapi_order_cancelation_timeout) ? '0' : $cryptapi_order_cancelation_timeout;
+        $helper->fields_value['cryptapi_order_cancelation_timeout'] = $cryptapi_order_cancelation_timeout === false || $cryptapi_order_cancelation_timeout === '' ? '3600' : $cryptapi_order_cancelation_timeout;
         $helper->fields_value['cryptapi_disable_conversion'] = $cryptapi_disable_conversion;
         $helper->fields_value['cryptapi_qrcode_setting'] = $cryptapi_qrcode_setting;
         $helper->fields_value['cryptapi_coins_cache'] = json_encode($cryptocurrencies_api);
@@ -1131,7 +1132,7 @@ class cryptapi extends PaymentModule
 
     public static function cryptapiCronjob()
     {
-        $order_timeout = (int) Configuration::get('cryptapi_order_cancelation_timeout');
+        $order_timeout = cryptapi::orderTimeout();
         $value_refresh = (int) Configuration::get('cryptapi_refresh_value_interval');
 
         if ($order_timeout === 0 && $value_refresh === 0) {
@@ -1151,7 +1152,7 @@ class cryptapi extends PaymentModule
     public static function processOrderTick($order, $order_timeout = null, $value_refresh = null)
     {
         if ($order_timeout === null) {
-            $order_timeout = (int) Configuration::get('cryptapi_order_cancelation_timeout');
+            $order_timeout = cryptapi::orderTimeout();
         }
         if ($value_refresh === null) {
             $value_refresh = (int) Configuration::get('cryptapi_refresh_value_interval');
@@ -1170,6 +1171,12 @@ class cryptapi extends PaymentModule
 
         if ($value_refresh !== 0) {
             cryptapi::refreshOrderValue($orderId, $value_refresh);
+
+            // A re-quote can lower the total below what was already paid, and
+            // no callback may come after it: settle the order here.
+            if (cryptapi::settleIfCovered($orderId)) {
+                return;
+            }
         }
 
         if ($order_timeout === 0) {
@@ -1182,16 +1189,138 @@ class cryptapi extends PaymentModule
             return;
         }
 
-        $historyDb = isset($metaData['cryptapi_history']) ? $metaData['cryptapi_history'] : [];
-        $calc = cryptapi::calcOrder($historyDb, $metaData['cryptapi_total'], $metaData['cryptapi_total_fiat']);
+        if (!cryptapi::deadlinePassed($metaData)) {
+            return;
+        }
 
-        if (($metaData['cryptapi_order_created'] + $order_timeout) <= time() && bccomp($calc['already_paid'], '0', 8) <= 0) {
+        if (empty($metaData['cryptapi_history'])) {
+            cryptapi::cancelUnpaid($orderId);
+        } elseif (cryptapi::isExpired($metaData) && empty($metaData['cryptapi_expired'])) {
+            $db = Db::getInstance();
+            $metaData = cryptapi::lockPaymentRow($db, $orderId);
+
+            if ($metaData !== null) {
+                $metaData['cryptapi_expired'] = 1;
+                cryptapi::savePaymentRow($db, $orderId, $metaData);
+                cryptapi::logExpired($orderId);
+            }
+        }
+    }
+
+    /**
+     * Cancels an order nobody paid in time. Under the payment row lock, like
+     * the callback, so a payment being recorded right now isn't cancelled.
+     */
+    private static function cancelUnpaid($orderId)
+    {
+        $db = Db::getInstance();
+        $metaData = cryptapi::lockPaymentRow($db, $orderId);
+
+        if ($metaData === null) {
+            return;
+        }
+
+        $order = new Order($orderId);
+
+        if (!empty($metaData['cryptapi_history']) || !Validate::isLoadedObject($order)
+            || (int) $order->getCurrentState() !== (int) Configuration::get(self::CRYPTAPI_WAITING)) {
+            $db->execute('ROLLBACK');
+
+            return;
+        }
+
+        try {
             $history = new OrderHistory();
             $history->id_order = $orderId;
-            $history->changeIdOrderState((int) Configuration::get('PS_OS_CANCELED'), $history->id_order, false);
-            $history->addWithemail();
-            $history->save();
+            $history->changeIdOrderState((int) Configuration::get('PS_OS_CANCELED'), $orderId, false);
+            $history->add();
+            $db->execute('COMMIT');
+        } catch (\Throwable $e) {
+            $db->execute('ROLLBACK');
+            PrestaShopLogger::addLog('CryptAPI: could not cancel an unpaid order: ' . $e->getMessage(), 3, null, 'Order', $orderId, true);
+
+            return;
         }
+
+        try {
+            $history->sendEmail($order);
+        } catch (\Throwable $e) {
+            PrestaShopLogger::addLog('CryptAPI: order cancelled but the email failed: ' . $e->getMessage(), 2, null, 'Order', $orderId, true);
+        }
+    }
+
+    /**
+     * Seconds the customer has to pay; 0 means no limit. One hour until the
+     * store owner saves the setting.
+     */
+    public static function orderTimeout()
+    {
+        $timeout = Configuration::get('cryptapi_order_cancelation_timeout');
+
+        return $timeout === false || $timeout === null || $timeout === '' ? 3600 : max(0, (int) $timeout);
+    }
+
+    /**
+     * When the time to pay for an order runs out, or null without a limit.
+     */
+    public static function paymentDeadline($metaData)
+    {
+        $timeout = cryptapi::orderTimeout();
+
+        if ($timeout === 0 || empty($metaData['cryptapi_order_created'])) {
+            return null;
+        }
+
+        return (int) $metaData['cryptapi_order_created'] + $timeout;
+    }
+
+    public static function deadlinePassed($metaData)
+    {
+        $deadline = cryptapi::paymentDeadline($metaData);
+
+        return $deadline !== null && time() > $deadline;
+    }
+
+    /**
+     * What is still due, counting only the payments first seen within the time
+     * limit, even if they confirm later. Without this, a customer could pay a
+     * part, wait for a better rate and pay less than the order's value.
+     */
+    public static function calcInTime($metaData, $total)
+    {
+        $history = isset($metaData['cryptapi_history']) ? $metaData['cryptapi_history'] : [];
+        $deadline = cryptapi::paymentDeadline($metaData);
+
+        if ($deadline !== null && !empty($history)) {
+            $history = array_filter($history, function ($item) use ($deadline) {
+                return isset($item['timestamp']) && (int) $item['timestamp'] <= $deadline;
+            });
+        }
+
+        return cryptapi::calcOrder($history, $total, $metaData['cryptapi_total_fiat']);
+    }
+
+    /**
+     * Whether the time ran out before enough was paid, for an order still
+     * waiting for payment. Not while payments that came in time, confirmed or
+     * not, cover the total.
+     */
+    public static function isExpired($metaData)
+    {
+        $total = CryptAPIHelper::positive_amount(isset($metaData['cryptapi_total']) ? $metaData['cryptapi_total'] : null);
+
+        if ($total === null || !cryptapi::deadlinePassed($metaData)) {
+            return false;
+        }
+
+        $calc = cryptapi::calcInTime($metaData, $total);
+
+        return bccomp($calc['remaining_pending'], '0', 8) > 0;
+    }
+
+    public static function logExpired($orderId)
+    {
+        PrestaShopLogger::addLog('CryptAPI: the time to pay ran out before the order was fully paid, so it was not marked as paid. Please review the payments received.', 2, null, 'Order', (int) $orderId, true);
     }
 
     /**
@@ -1303,9 +1432,90 @@ class cryptapi extends PaymentModule
     }
 
     /**
+     * Whether the stored payment data shows confirmed payments covering the
+     * total. Only reads.
+     */
+    private static function isCovered($metaData)
+    {
+        $total = CryptAPIHelper::positive_amount(isset($metaData['cryptapi_total']) ? $metaData['cryptapi_total'] : null);
+        $history = isset($metaData['cryptapi_history']) ? $metaData['cryptapi_history'] : [];
+
+        if ($total === null || empty($history)) {
+            return false;
+        }
+
+        $calc = cryptapi::calcInTime($metaData, $total);
+
+        return bccomp($calc['remaining'], '0', 8) <= 0;
+    }
+
+    /**
+     * Marks the order paid when its confirmed payments already cover the
+     * total. The callback normally does this, but a re-quote can lower the
+     * total below what was paid after the last callback, and then no callback
+     * comes to settle the order. Only an order still waiting for payment, and
+     * under the payment row lock, like the callback, so the two can't both
+     * finalize it.
+     */
+    public static function settleIfCovered($orderId)
+    {
+        $orderId = (int) $orderId;
+
+        // Check first without the row lock: the status page calls this on every
+        // poll, and the lock would wait behind a callback's slow API calls.
+        $responseJson = cryptapi::getPaymentResponse($orderId);
+        $peek = $responseJson !== null ? json_decode($responseJson, true) : null;
+
+        if (!is_array($peek) || !cryptapi::isCovered($peek)) {
+            return false;
+        }
+
+        $db = Db::getInstance();
+        $metaData = cryptapi::lockPaymentRow($db, $orderId);
+
+        if ($metaData === null) {
+            return false;
+        }
+
+        $order = new Order($orderId);
+        $waiting = (int) Configuration::get(self::CRYPTAPI_WAITING);
+
+        if (!Validate::isLoadedObject($order) || (int) $order->getCurrentState() !== $waiting
+            || !cryptapi::isCovered($metaData)) {
+            $db->execute('ROLLBACK');
+
+            return false;
+        }
+
+        try {
+            $orderHistory = new OrderHistory();
+            $orderHistory->id_order = $orderId;
+            // true: link the payments the callbacks added to the new invoice.
+            $orderHistory->changeIdOrderState((int) Configuration::get('PS_OS_PAYMENT'), $orderId, true);
+            $orderHistory->add();
+            $db->execute('COMMIT');
+        } catch (\Throwable $e) {
+            $db->execute('ROLLBACK');
+            PrestaShopLogger::addLog('CryptAPI: could not finalize a covered order: ' . $e->getMessage(), 3, null, 'Order', $orderId, true);
+
+            return false;
+        }
+
+        PrestaShopLogger::addLog('CryptAPI: order finalized as paid: confirmed payments cover the updated total', 1, null, 'Order', $orderId, true);
+
+        try {
+            $orderHistory->sendEmail($order);
+        } catch (\Throwable $e) {
+            PrestaShopLogger::addLog('CryptAPI: order state saved but confirmation email failed: ' . $e->getMessage(), 2, null, 'Order', $orderId, true);
+        }
+
+        return true;
+    }
+
+    /**
      * True when the order's total may be re-quoted: always when no valid total
-     * is stored (nothing to protect), otherwise only while no unconfirmed
-     * payment is in flight. remaining counts confirmed payments only and
+     * is stored (nothing to protect), otherwise only within the time to pay and
+     * while no unconfirmed payment is in flight. remaining counts confirmed payments only and
      * remaining_pending counts pending ones too, so they differ exactly while
      * a payment is unconfirmed; re-quoting then would move the amount a
      * shopper is part-way through paying.
@@ -1315,6 +1525,10 @@ class cryptapi extends PaymentModule
         $total = CryptAPIHelper::positive_amount(isset($metaData['cryptapi_total']) ? $metaData['cryptapi_total'] : null);
         if ($total === null) {
             return true;
+        }
+
+        if (cryptapi::deadlinePassed($metaData)) {
+            return false;
         }
 
         $history = isset($metaData['cryptapi_history']) ? $metaData['cryptapi_history'] : [];
@@ -1517,11 +1731,14 @@ class cryptapi extends PaymentModule
         }
         $history = isset($metaData['cryptapi_history']) ? $metaData['cryptapi_history'] : [];
 
-        unset($metaData['cryptapi_history']);
+        $expired = !empty($metaData['cryptapi_expired']) && (int) $order->getCurrentState() === (int) Configuration::get(self::CRYPTAPI_WAITING);
+
+        unset($metaData['cryptapi_history'], $metaData['cryptapi_expired']);
 
         $this->context->smarty->assign([
             'meta_data' => $metaData,
             'history' => $history,
+            'expired' => $expired,
         ]);
 
         return $this->display(__FILE__, 'views/templates/admin/payment_tab_content.tpl');

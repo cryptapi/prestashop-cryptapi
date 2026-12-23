@@ -170,6 +170,17 @@ class CryptAPICallbackModuleFrontController extends ModuleFrontController
             }
 
             if ($orderPaid || $orderCanceled || $orderRefunded) {
+                if ($orderCanceled) {
+                    PrestaShopLogger::addLog(
+                        'CryptAPI: payment received for a cancelled order; please review it (txid_in=' . substr((string) $callback['txid_in'], 0, 80) . ')',
+                        2,
+                        null,
+                        'Order',
+                        $orderId,
+                        true
+                    );
+                }
+
                 $db->execute('ROLLBACK');
                 exit('*ok*');
             }
@@ -246,14 +257,22 @@ class CryptAPICallbackModuleFrontController extends ModuleFrontController
                     $metaData['cryptapi_total_unavailable'] = 1;
                 }
             } else {
-                $calc = cryptapi::calcOrder($historyDb, $cryptoTotal, $metaData['cryptapi_total_fiat']);
+                // Only payments that came within the time limit complete the order.
+                $calc = cryptapi::calcInTime($metaData, $cryptoTotal);
                 $remaining = $calc['remaining'];
                 $remainingPending = $calc['remaining_pending'];
 
                 $shouldFinalize = bccomp($remainingPending, '0', 8) <= 0 && bccomp($remaining, '0', 8) <= 0;
             }
 
-            if ($cryptoTotal !== null && !$shouldFinalize) {
+            $expired = $cryptoTotal !== null && !$shouldFinalize && cryptapi::isExpired($metaData);
+
+            if ($expired && empty($metaData['cryptapi_expired'])) {
+                $metaData['cryptapi_expired'] = 1;
+                cryptapi::logExpired($orderId);
+            }
+
+            if ($cryptoTotal !== null && !$shouldFinalize && !$expired) {
                 $qrAmount = bccomp($remainingPending, $minTx, 8) < 0 ? $minTx : $remainingPending;
                 $qrResponse = CryptAPIHelper::get_static_qrcode(
                     $metaData['cryptapi_address'],
