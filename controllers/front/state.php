@@ -42,6 +42,42 @@ class CryptAPIStateModuleFrontController extends ModuleFrontController
             header('HTTP/1.1 404 Not Found');
             exit($this->module->l('Order not found.', 'error', 'en'));
         }
+        $paid = cryptapi::isOrderPaid($order) ? 1 : 0;
+        $counterCalc = (int) $metaData['cryptapi_last_price_update'] + (int) Configuration::get('cryptapi_refresh_value_interval') - time();
+
+        // Also when the time to pay runs out or the order total changed:
+        // the page stops checking after expiry, and a total change shouldn't
+        // wait for the next price update.
+        $waiting = cryptapi::isWaitingForPayment($order->getCurrentState(), $metaData);
+        $expired = $waiting && cryptapi::isExpired($metaData);
+        $totalChanged = $waiting && cryptapi::syncOrderTotal($metaData, $order->total_paid, false);
+
+        if ((($counterCalc < 0 || $totalChanged) && !$paid) || $expired) {
+            cryptapi::processOrderTick([
+                'id_order' => $order->id,
+                'total_paid' => $order->total_paid,
+                'current_state' => $order->getCurrentState(),
+            ]);
+
+            // The tick may have updated the total, QR code, or interval.
+            $fresh = json_decode((string) cryptapi::getPaymentResponse($orderId), true);
+            if (is_array($fresh)) {
+                $metaData = $fresh;
+                if (isset($fresh['cryptapi_last_price_update'])) {
+                    $counterCalc = (int) $fresh['cryptapi_last_price_update'] + (int) Configuration::get('cryptapi_refresh_value_interval') - time();
+                }
+            }
+        }
+
+        // Settle an order whose confirmed payments already cover the total, and
+        // answer with its current state (the tick above may have settled it).
+        if (!$paid) {
+            cryptapi::settleIfCovered($orderId);
+            Cache::clean('objectmodel_Order_' . $orderId . '_*');
+            $order = new Order($orderId);
+            $paid = cryptapi::isOrderPaid($order) ? 1 : 0;
+        }
+
         $historyDb = isset($metaData['cryptapi_history']) ? $metaData['cryptapi_history'] : [];
 
         $showMinFee = 0;
@@ -63,42 +99,12 @@ class CryptAPIStateModuleFrontController extends ModuleFrontController
 
         $cryptapiPending = 0;
 
-        $paid = (int) $order->getCurrentState() === (int) Configuration::get('PS_OS_PAYMENT') ? 1 : 0;
-
         // Only with a payment on record: an empty or zero total alone made the
         // page show "payment detected".
         // Payments that came after the time limit don't count here.
         $due = cryptapi::calcInTime($metaData, $metaData['cryptapi_total']);
         if (bccomp($due['remaining_pending'], '0', 8) <= 0 && !$paid && !empty($historyDb)) {
             $cryptapiPending = 1;
-        }
-
-        $counterCalc = (int) $metaData['cryptapi_last_price_update'] + (int) Configuration::get('cryptapi_refresh_value_interval') - time();
-
-        // Also when the time to pay runs out: the page stops checking after that,
-        // so it can't wait for the next refresh, and the store may have no cronjob.
-        $expired = (int) $order->getCurrentState() === (int) Configuration::get(cryptapi::CRYPTAPI_WAITING) && cryptapi::isExpired($metaData);
-
-        if (($counterCalc < 0 && !$paid) || $expired) {
-            cryptapi::processOrderTick([
-                'id_order' => $order->id,
-                'total_paid' => $order->total_paid,
-                'current_state' => $order->getCurrentState(),
-            ]);
-
-            // The tick may have restarted the interval, so send the new time left.
-            $fresh = json_decode((string) cryptapi::getPaymentResponse($orderId), true);
-            if (isset($fresh['cryptapi_last_price_update'])) {
-                $counterCalc = (int) $fresh['cryptapi_last_price_update'] + (int) Configuration::get('cryptapi_refresh_value_interval') - time();
-            }
-        }
-
-        // Settle an order whose confirmed payments already cover the total, and
-        // answer with its current state (the tick above may have settled it).
-        if (!$paid) {
-            cryptapi::settleIfCovered($orderId);
-            $order = new Order($orderId);
-            $paid = (int) $order->getCurrentState() === (int) Configuration::get('PS_OS_PAYMENT') ? 1 : 0;
         }
 
         if (bccomp($remainingPending, $min_tx, 8) <= 0 && bccomp($remainingPending, '0', 8) > 0) {
@@ -118,10 +124,10 @@ class CryptAPIStateModuleFrontController extends ModuleFrontController
             'is_paid' => $paid,
             'is_pending' => $cryptapiPending,
             // The "complete your payment" line shows only while the order waits for payment.
-            'prompt_order_eligible' => (int) $order->getCurrentState() === (int) Configuration::get(cryptapi::CRYPTAPI_WAITING) && (float) $metaData['cryptapi_total_fiat'] > 0,
+            'prompt_order_eligible' => cryptapi::isWaitingForPayment($order->getCurrentState(), $metaData) && (float) $metaData['cryptapi_total_fiat'] > 0,
             'qr_code_value' => $metaData['cryptapi_qr_code_value'],
             'cancelled' => (int) $order->getCurrentOrderState()->id === (int) Configuration::get('PS_OS_CANCELED') ? 1 : 0,
-            'expired' => (int) $order->getCurrentState() === (int) Configuration::get(cryptapi::CRYPTAPI_WAITING) && cryptapi::isExpired($metaData) ? 1 : 0,
+            'expired' => cryptapi::isWaitingForPayment($order->getCurrentState(), $metaData) && cryptapi::isExpired($metaData) ? 1 : 0,
             'expired_message' => $this->module->l('The time to pay for this order has run out. Please don\'t send any more payments. If you already sent one, please contact the store.', 'state', 'en'),
             'coin' => strtoupper($metaData['cryptapi_currency']),
             'show_min_fee' => $showMinFee,

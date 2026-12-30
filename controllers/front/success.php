@@ -38,7 +38,16 @@ class CryptAPISuccessModuleFrontController extends ModuleFrontController
         }
 
         $refresh_value_interval = (int) Configuration::get('cryptapi_refresh_value_interval');
-        $order_cancelation_timeout = cryptapi::orderTimeout();
+
+        if (cryptapi::isWaitingForPayment($order->getCurrentState(), $metaData)
+            && cryptapi::syncOrderTotal($metaData, $order->total_paid, false)) {
+            cryptapi::refreshOrderValue($orderId, $refresh_value_interval);
+            $responseJson = cryptapi::getPaymentResponse($orderId);
+            $fresh = $responseJson !== null ? json_decode($responseJson, true) : null;
+            if (is_array($fresh)) {
+                $metaData = $fresh;
+            }
+        }
 
         $allowed_to_value = [
             'btc',
@@ -91,7 +100,7 @@ class CryptAPISuccessModuleFrontController extends ModuleFrontController
             'show_qr_amount' => $show_qr_amount,
             'show_qr_tabs' => !$crypto_allowed_value || ($show_qr_address && $show_qr_amount),
             'qr_active' => $show_qr_amount && (!$show_qr_address || $qr_code_setting === 'amount') ? 'amount' : 'address',
-            'show_payment_prompt' => (int) $order->getCurrentState() === (int) Configuration::get(cryptapi::CRYPTAPI_WAITING),
+            'show_payment_prompt' => cryptapi::isWaitingForPayment($order->getCurrentState(), $metaData),
             'module_dir' => Media::getMediaPath(_PS_MODULE_DIR_ . 'cryptapi/'),
             'conversion_timer' => $conversion_timer,
             'conversion_timer_text' => gmdate($conversion_timer >= 3600 ? 'H:i:s' : 'i:s', $conversion_timer),
@@ -99,7 +108,7 @@ class CryptAPISuccessModuleFrontController extends ModuleFrontController
             'cancel_timer_text' => sprintf('%02d:%02d', intdiv($cancel_timer, 3600), intdiv($cancel_timer % 3600, 60)),
             'min_tx' => $min_tx !== null ? $min_tx . ' ' . strtoupper($crypto_coin) : '',
             'refresh_value_interval' => $refresh_value_interval,
-            'order_cancelation_timeout' => $order_cancelation_timeout,
+            'order_cancelation_timeout' => cryptapi::paymentDeadline($metaData) === null ? 0 : 1,
         ]);
 
         $this->setTemplate('module:cryptapi/views/templates/front/payment_success.tpl');

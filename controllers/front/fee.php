@@ -22,6 +22,7 @@ class CryptAPIFeeModuleFrontController extends ModuleFrontController
     {
         require_once _PS_MODULE_DIR_ . 'cryptapi/lib/CryptAPIHelper.php';
 
+        $currency = $this->context->currency ?: Currency::getDefaultCurrency();
         $totalFee = (float) Configuration::get('cryptapi_fee_order_percentage');
         $blockchainFee = Configuration::get('cryptapi_add_blockchain_fee');
 
@@ -30,7 +31,7 @@ class CryptAPIFeeModuleFrontController extends ModuleFrontController
             exit(json_encode([
                 'fee' => 0,
                 'total' => 0,
-                'simbCurrency' => Currency::getDefaultCurrency()->symbol,
+                'simbCurrency' => $currency->symbol,
             ]));
         }
 
@@ -48,7 +49,7 @@ class CryptAPIFeeModuleFrontController extends ModuleFrontController
             exit(json_encode([
                 'fee' => 0,
                 'total' => 0,
-                'simbCurrency' => Currency::getDefaultCurrency()->symbol,
+                'simbCurrency' => $currency->symbol,
             ]));
         }
 
@@ -58,7 +59,10 @@ class CryptAPIFeeModuleFrontController extends ModuleFrontController
 
         if ($blockchainFee === '1') {
             $est = CryptAPIHelper::get_estimate($selected);
-            $feeOrder = bcadd($feeOrder, (string) $est->{Currency::getDefaultCurrency()->iso_code}, 2);
+            $code = strtoupper((string) $currency->iso_code);
+            if (is_object($est) && isset($est->{$code}) && is_numeric($est->{$code}) && (float) $est->{$code} > 0) {
+                $feeOrder = bcadd($feeOrder, number_format((float) $est->{$code}, 8, '.', ''), 2);
+            }
         }
 
         $this->context->cookie->cryptapi_fee = CryptAPIHelper::sig_fig($feeOrder, 2);
@@ -66,7 +70,7 @@ class CryptAPIFeeModuleFrontController extends ModuleFrontController
         exit(json_encode([
             'fee' => (float) CryptAPIHelper::sig_fig($feeOrder, 2),
             'total' => bcadd((string) $total, $feeOrder, 2),
-            'simbCurrency' => Currency::getDefaultCurrency()->symbol,
+            'simbCurrency' => $currency->symbol,
         ]));
     }
 }

@@ -118,6 +118,7 @@ class CryptAPIValidationModuleFrontController extends ModuleFrontController
         $qrCodeSize = Configuration::get('cryptapi_qrcode_size');
 
         $orderId = $this->module->currentOrder;
+        $order = new Order((int) $orderId);
 
         // Per-order unguessable secret bound to this callback URL. CryptAPI echoes
         // it back unchanged in every callback, so callback.php can reject any
@@ -145,6 +146,7 @@ class CryptAPIValidationModuleFrontController extends ModuleFrontController
         $paymentData = [
             'cryptapi_address' => $addressIn,
             'cryptapi_total' => $cryptoTotal,
+            'cryptapi_order_total' => (string) $order->total_paid,
             'cryptapi_total_fiat' => $total,
             'cryptapi_currency' => $selected,
             'cryptapi_qr_code_value' => $qrCodeDataValue['qr_code'],
@@ -153,6 +155,7 @@ class CryptAPIValidationModuleFrontController extends ModuleFrontController
             'cryptapi_min' => $minTx,
             'cryptapi_fee' => $fee,
             'cryptapi_order_created' => time(),
+            'cryptapi_timeout' => cryptapi::orderTimeout(),
             'cryptapi_history' => [],
             'cryptapi_payment_url' => $paymentURL,
             'cryptapi_nonce' => $nonce,

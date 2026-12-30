@@ -39,7 +39,7 @@ class cryptapi extends PaymentModule
     {
         $this->name = 'cryptapi';
         $this->tab = 'payments_gateways';
-        $this->version = '2.0.1';
+        $this->version = '2.0.2';
         $this->ps_versions_compliancy = ['min' => '1.7', 'max' => '9.99.99'];
         $this->author = 'CryptAPI';
         $this->controllers = ['state', 'validation', 'callback', 'success', 'cronjob', 'fee'];
@@ -591,7 +591,7 @@ class cryptapi extends PaymentModule
                     [
                         'type' => 'select',
                         'label' => $this->l('Order cancelation timeout:', '', 'en'),
-                        'desc' => sprintf($this->l('Selects the amount of time the user has to pay for the order. %1$s When this time is over, order will be marked as "Canceled" and every paid value will be ignored. %1$s %2$s Notice: %3$s If the user still sends money to the generated address. Value will still be redirected to you.', '', 'en'), '<br/>', '<strong>', '</strong>')
+                        'desc' => sprintf($this->l('Selects the amount of time the user has to pay for the order. %1$s When this time is over, an unpaid order will be marked as "Canceled". %1$s %2$s Notice: %3$s If the user still sends money to the generated address, it will still be forwarded to you.', '', 'en'), '<br/>', '<strong>', '</strong>')
                             . '<br/>' . $this->l('A partly paid order is not cancelled: its price stops updating and it waits for your review. With "Never", customers can wait for a better rate before paying the rest, at your own risk.', '', 'en'),
                         'required' => true,
                         'name' => 'cryptapi_order_cancelation_timeout',
@@ -1122,9 +1122,17 @@ class cryptapi extends PaymentModule
 
     public static function getAllOrders()
     {
+        $states = array_values(array_unique(array_filter([
+            (int) Configuration::get(self::CRYPTAPI_WAITING),
+            (int) Configuration::get('PS_OS_OUTOFSTOCK_UNPAID'),
+        ])));
+        if (empty($states)) {
+            return [];
+        }
+
         // Get only CryptAPI Payments that are waiting for payment
         $orders = Db::getInstance()->executeS(
-            'SELECT * FROM `' . _DB_PREFIX_ . 'orders` WHERE module="cryptapi" AND current_state=' . (int) Configuration::get(self::CRYPTAPI_WAITING)
+            'SELECT * FROM `' . _DB_PREFIX_ . 'orders` WHERE module="cryptapi" AND current_state IN (' . implode(',', $states) . ')'
         );
 
         return $orders;
@@ -1132,12 +1140,7 @@ class cryptapi extends PaymentModule
 
     public static function cryptapiCronjob()
     {
-        $order_timeout = cryptapi::orderTimeout();
         $value_refresh = (int) Configuration::get('cryptapi_refresh_value_interval');
-
-        if ($order_timeout === 0 && $value_refresh === 0) {
-            return;
-        }
 
         $orders = cryptapi::getAllOrders();
         if (empty($orders)) {
@@ -1145,31 +1148,26 @@ class cryptapi extends PaymentModule
         }
 
         foreach ($orders as $order) {
-            cryptapi::processOrderTick($order, $order_timeout, $value_refresh);
+            cryptapi::processOrderTick($order, $value_refresh);
         }
     }
 
-    public static function processOrderTick($order, $order_timeout = null, $value_refresh = null)
+    public static function processOrderTick($order, $value_refresh = null)
     {
-        if ($order_timeout === null) {
-            $order_timeout = cryptapi::orderTimeout();
-        }
         if ($value_refresh === null) {
             $value_refresh = (int) Configuration::get('cryptapi_refresh_value_interval');
         }
 
-        if ($order_timeout === 0 && $value_refresh === 0) {
-            return;
-        }
-
-        $waitingState = (int) Configuration::get(self::CRYPTAPI_WAITING);
-        if ((int) $order['current_state'] !== $waitingState) {
-            return;
-        }
-
         $orderId = (int) $order['id_order'];
+        $responseJson = cryptapi::getPaymentResponse($orderId);
+        $metaData = $responseJson !== null ? json_decode($responseJson, true) : null;
 
-        if ($value_refresh !== 0) {
+        if (!cryptapi::isWaitingForPayment($order['current_state'], $metaData)) {
+            return;
+        }
+
+        if ($value_refresh !== 0
+            || cryptapi::syncOrderTotal($metaData, isset($order['total_paid']) ? $order['total_paid'] : null, false)) {
             cryptapi::refreshOrderValue($orderId, $value_refresh);
 
             // A re-quote can lower the total below what was already paid, and
@@ -1177,14 +1175,11 @@ class cryptapi extends PaymentModule
             if (cryptapi::settleIfCovered($orderId)) {
                 return;
             }
+
+            $responseJson = cryptapi::getPaymentResponse($orderId);
+            $metaData = $responseJson !== null ? json_decode($responseJson, true) : null;
         }
 
-        if ($order_timeout === 0) {
-            return;
-        }
-
-        $responseJson = cryptapi::getPaymentResponse($orderId);
-        $metaData = $responseJson !== null ? json_decode($responseJson, true) : null;
         if (!is_array($metaData) || empty($metaData['cryptapi_last_price_update'])) {
             return;
         }
@@ -1200,9 +1195,13 @@ class cryptapi extends PaymentModule
             $metaData = cryptapi::lockPaymentRow($db, $orderId);
 
             if ($metaData !== null) {
-                $metaData['cryptapi_expired'] = 1;
-                cryptapi::savePaymentRow($db, $orderId, $metaData);
-                cryptapi::logExpired($orderId);
+                if (cryptapi::isExpired($metaData) && empty($metaData['cryptapi_expired'])) {
+                    $metaData['cryptapi_expired'] = 1;
+                    cryptapi::savePaymentRow($db, $orderId, $metaData);
+                    cryptapi::logExpired($orderId);
+                } else {
+                    $db->execute('ROLLBACK');
+                }
             }
         }
     }
@@ -1213,6 +1212,7 @@ class cryptapi extends PaymentModule
      */
     private static function cancelUnpaid($orderId)
     {
+        $orderId = (int) $orderId;
         $db = Db::getInstance();
         $metaData = cryptapi::lockPaymentRow($db, $orderId);
 
@@ -1220,10 +1220,11 @@ class cryptapi extends PaymentModule
             return;
         }
 
+        Cache::clean('objectmodel_Order_' . $orderId . '_*');
         $order = new Order($orderId);
 
         if (!empty($metaData['cryptapi_history']) || !Validate::isLoadedObject($order)
-            || (int) $order->getCurrentState() !== (int) Configuration::get(self::CRYPTAPI_WAITING)) {
+            || !cryptapi::isWaitingForPayment($order->getCurrentState(), $metaData)) {
             $db->execute('ROLLBACK');
 
             return;
@@ -1250,6 +1251,42 @@ class cryptapi extends PaymentModule
     }
 
     /**
+     * Whether an order is waiting for payment. Includes PS_OS_OUTOFSTOCK_UNPAID
+     * only when cryptapi_timeout was recorded, so backordered orders from
+     * before the update keep their previous behaviour.
+     */
+    public static function isWaitingForPayment($stateId, $metaData = null)
+    {
+        $stateId = (int) $stateId;
+        if ($stateId <= 0) {
+            return false;
+        }
+
+        if ($stateId === (int) Configuration::get(self::CRYPTAPI_WAITING)) {
+            return true;
+        }
+
+        $outOfStock = (int) Configuration::get('PS_OS_OUTOFSTOCK_UNPAID');
+
+        return $outOfStock > 0
+            && $stateId === $outOfStock
+            && is_array($metaData)
+            && isset($metaData['cryptapi_timeout']);
+    }
+
+    /**
+     * Whether the order is paid, also once the store has moved it on (being
+     * prepared, shipped, delivered): PrestaShop marks those states as paid.
+     */
+    public static function isOrderPaid($order)
+    {
+        $state = $order->getCurrentOrderState();
+
+        return (int) $order->getCurrentState() === (int) Configuration::get('PS_OS_PAYMENT')
+            || (is_object($state) && !empty($state->paid));
+    }
+
+    /**
      * Seconds the customer has to pay; 0 means no limit. One hour until the
      * store owner saves the setting.
      */
@@ -1265,9 +1302,17 @@ class cryptapi extends PaymentModule
      */
     public static function paymentDeadline($metaData)
     {
-        $timeout = cryptapi::orderTimeout();
+        // Pre-update orders that already have a payment (and weren't marked
+        // expired) keep the old rules with no time limit.
+        if (!isset($metaData['cryptapi_timeout']) && !empty($metaData['cryptapi_history']) && empty($metaData['cryptapi_expired'])) {
+            return null;
+        }
 
-        if ($timeout === 0 || empty($metaData['cryptapi_order_created'])) {
+        // The time to pay set when the order was placed: a later change of the
+        // setting doesn't move it. Older orders didn't save it.
+        $timeout = isset($metaData['cryptapi_timeout']) ? (int) $metaData['cryptapi_timeout'] : cryptapi::orderTimeout();
+
+        if ($timeout <= 0 || empty($metaData['cryptapi_order_created'])) {
             return null;
         }
 
@@ -1297,7 +1342,55 @@ class cryptapi extends PaymentModule
             });
         }
 
-        return cryptapi::calcOrder($history, $total, $metaData['cryptapi_total_fiat']);
+        $current = cryptapi::calcOrder($history, $total, $metaData['cryptapi_total_fiat']);
+
+        $previousTotal = CryptAPIHelper::positive_amount(
+            isset($metaData['cryptapi_previous_total']) ? $metaData['cryptapi_previous_total'] : null
+        );
+        $until = isset($metaData['cryptapi_previous_total_until']) ? (int) $metaData['cryptapi_previous_total_until'] : 0;
+
+        // Accept the previous price for 5 minutes after an update, only when
+        // payments seen up to that time cover it.
+        if ($previousTotal !== null && $until > 0 && !empty($history) && CryptAPIHelper::positive_amount($total, 8) !== null) {
+            $grace = array_filter($history, function ($item) use ($until) {
+                return isset($item['timestamp']) && (int) $item['timestamp'] <= $until;
+            });
+            $prev = cryptapi::calcOrder($grace, $previousTotal, $metaData['cryptapi_total_fiat']);
+
+            if (bccomp($prev['remaining_pending'], '0', 8) <= 0
+                && bccomp($prev['remaining'], $current['remaining'], 8) < 0) {
+                return $prev;
+            }
+        }
+
+        return $current;
+    }
+
+    /**
+     * Whether confirmed payments exceed the current total by more than 5% of
+     * it and by more than the coin's minimum.
+     */
+    public static function isOverpaid($history, $cryptoTotal, $minTx)
+    {
+        if (empty($history)) {
+            return false;
+        }
+
+        $confirmed = '0';
+        foreach ($history as $item) {
+            if (isset($item['pending']) && (int) $item['pending'] === 0) {
+                $paid = CryptAPIHelper::positive_amount(isset($item['value_paid']) ? $item['value_paid'] : null, 8);
+                if ($paid !== null) {
+                    $confirmed = bcadd($confirmed, $paid, 8);
+                }
+            }
+        }
+
+        $over = bcsub($confirmed, $cryptoTotal, 8);
+        $min = CryptAPIHelper::positive_amount($minTx, 8);
+
+        return bccomp($over, bcmul($cryptoTotal, '0.05', 10), 10) > 0
+            && bccomp($over, $min !== null ? $min : '0', 8) > 0;
     }
 
     /**
@@ -1355,80 +1448,185 @@ class cryptapi extends PaymentModule
         }
     }
 
+    /**
+     * Adjusts stored fiat and crypto totals when the order's total_paid changed,
+     * keeping the existing rate. Pass $apply = false to only check.
+     */
+    public static function syncOrderTotal(&$metaData, $orderTotal, $apply = true)
+    {
+        if (!is_array($metaData)) {
+            return false;
+        }
+
+        $saved = CryptAPIHelper::positive_amount(
+            isset($metaData['cryptapi_order_total']) ? $metaData['cryptapi_order_total'] : null,
+            8
+        );
+        $current = CryptAPIHelper::positive_amount($orderTotal, 8);
+        $cryptoTotal = CryptAPIHelper::positive_amount(
+            isset($metaData['cryptapi_total']) ? $metaData['cryptapi_total'] : null,
+            8
+        );
+        $oldFiat = CryptAPIHelper::positive_amount(
+            isset($metaData['cryptapi_total_fiat']) ? $metaData['cryptapi_total_fiat'] : null,
+            8
+        );
+
+        if ($saved === null || $current === null || $cryptoTotal === null || $oldFiat === null
+            || bccomp($current, $saved, 8) === 0) {
+            return false;
+        }
+
+        // Shift the cart fiat total by this order's change so split orders and
+        // flat fees are not scaled by one order's ratio.
+        $newFiat = CryptAPIHelper::positive_amount(bcadd($oldFiat, bcsub($current, $saved, 8), 8), 8);
+        if ($newFiat === null) {
+            return false;
+        }
+
+        $scaled = CryptAPIHelper::positive_amount(bcdiv(bcmul($cryptoTotal, $newFiat, 16), $oldFiat, 8), 8);
+        if ($scaled === null) {
+            return false;
+        }
+
+        if (!$apply) {
+            return true;
+        }
+
+        $metaData['cryptapi_total'] = $scaled;
+
+        $previous = CryptAPIHelper::positive_amount(
+            isset($metaData['cryptapi_previous_total']) ? $metaData['cryptapi_previous_total'] : null,
+            8
+        );
+        if ($previous !== null) {
+            $scaledPrevious = CryptAPIHelper::positive_amount(bcdiv(bcmul($previous, $newFiat, 16), $oldFiat, 8), 8);
+            if ($scaledPrevious !== null) {
+                $metaData['cryptapi_previous_total'] = $scaledPrevious;
+            }
+        }
+
+        $metaData['cryptapi_total_fiat'] = $newFiat;
+        $metaData['cryptapi_order_total'] = (string) $orderTotal;
+
+        return true;
+    }
+
     private static function refreshOrderValueLocked($db, $orderId, $value_refresh)
     {
-        // 1. Under the row lock: is a refresh due, and is a re-quote safe?
-        // Claim the slot either way, which also resets the page's countdown.
+        // 1. Under the row lock: check order total change and refresh interval.
+        // Scale first so any price quote after it uses the new total and a
+        // failed quote cannot lose the change.
         $metaData = cryptapi::lockPaymentRow($db, $orderId);
         if ($metaData === null) {
             return;
         }
 
-        if (empty($metaData['cryptapi_last_price_update']) || (int) $metaData['cryptapi_last_price_update'] + $value_refresh > time()) {
+        Cache::clean('objectmodel_Order_' . $orderId . '_*');
+        $order = new Order($orderId);
+        if (!Validate::isLoadedObject($order) || !cryptapi::isWaitingForPayment($order->getCurrentState(), $metaData)) {
             $db->execute('ROLLBACK');
 
             return;
         }
 
-        $requote = cryptapi::canRequote($metaData);
-        $metaData['cryptapi_last_price_update'] = time();
+        $intervalElapsed = $value_refresh > 0
+            && !empty($metaData['cryptapi_last_price_update'])
+            && (int) $metaData['cryptapi_last_price_update'] + $value_refresh <= time();
+        $scaled = cryptapi::syncOrderTotal($metaData, $order->total_paid);
+
+        if (!$scaled && !$intervalElapsed) {
+            $db->execute('ROLLBACK');
+
+            return;
+        }
+
+        $requote = $intervalElapsed && cryptapi::canRequote($metaData);
+        if ($intervalElapsed) {
+            $metaData['cryptapi_last_price_update'] = time();
+        }
         cryptapi::savePaymentRow($db, $orderId, $metaData);
 
-        if (!$requote) {
+        if (!$requote && !$scaled) {
             return;
         }
 
-        // 2. Quote without holding the row lock. This runs inside a shopper's
-        // request, so each API call gets 10 s.
-        $order = new Order($orderId);
-        if (!Validate::isLoadedObject($order)) {
-            return;
-        }
-
-        $quote = cryptapi::requoteOrder($order, $metaData, 10);
-        if ($quote === null) {
-            return;
-        }
-
-        $history = isset($metaData['cryptapi_history']) ? $metaData['cryptapi_history'] : [];
-        $qrCode = null;
-        $calc = cryptapi::calcOrder($history, $quote, $metaData['cryptapi_total_fiat']);
-        $remainingPending = $calc['remaining_pending'];
-
-        if (bccomp($remainingPending, '0', 8) > 0) {
-            $minTx = CryptAPIHelper::positive_amount(isset($metaData['cryptapi_min']) ? $metaData['cryptapi_min'] : null, 8);
-            $qrAmount = ($minTx !== null && bccomp($remainingPending, $minTx, 8) < 0) ? $minTx : $remainingPending;
-            $qr = CryptAPIHelper::get_static_qrcode($metaData['cryptapi_address'], $metaData['cryptapi_currency'], $qrAmount, Configuration::get('cryptapi_qrcode_size'), 10);
-
-            if (is_array($qr) && !empty($qr['qr_code'])) {
-                $qrCode = $qr['qr_code'];
+        // 2. Quote (if due) and build QR code without holding the row lock.
+        // This runs inside a shopper's request, so each API call gets 10 s.
+        $quote = null;
+        if ($requote) {
+            $quote = cryptapi::requoteOrder($order, $metaData, 10);
+            if ($quote === null && !$scaled) {
+                return;
             }
         }
 
+        $targetTotal = $quote !== null
+            ? $quote
+            : CryptAPIHelper::positive_amount(isset($metaData['cryptapi_total']) ? $metaData['cryptapi_total'] : null, 8);
+
+        $history = isset($metaData['cryptapi_history']) ? $metaData['cryptapi_history'] : [];
+        $qrCode = null;
+        if ($targetTotal !== null) {
+            $calc = cryptapi::calcOrder($history, $targetTotal, $metaData['cryptapi_total_fiat']);
+            $remainingPending = $calc['remaining_pending'];
+
+            if (bccomp($remainingPending, '0', 8) > 0) {
+                $minTx = CryptAPIHelper::positive_amount(isset($metaData['cryptapi_min']) ? $metaData['cryptapi_min'] : null, 8);
+                $qrAmount = ($minTx !== null && bccomp($remainingPending, $minTx, 8) < 0) ? $minTx : $remainingPending;
+                $qr = CryptAPIHelper::get_static_qrcode($metaData['cryptapi_address'], $metaData['cryptapi_currency'], $qrAmount, Configuration::get('cryptapi_qrcode_size'), 10);
+
+                if (is_array($qr) && !empty($qr['qr_code'])) {
+                    $qrCode = $qr['qr_code'];
+                } elseif ($scaled && !empty($metaData['cryptapi_qr_code'])) {
+                    // Never keep a QR code with the old amount; fall back to the address-only code.
+                    $qrCode = $metaData['cryptapi_qr_code'];
+                }
+            }
+        }
+
+        if ($quote === null && $qrCode === null) {
+            return;
+        }
+
         // 3. Apply under the row lock, re-checked: a callback may have run
-        // while we were quoting.
+        // while we were quoting or fetching the QR code.
         $fresh = cryptapi::lockPaymentRow($db, $orderId);
         if ($fresh === null) {
             return;
         }
 
-        if (!cryptapi::canRequote($fresh)) {
-            $db->execute('ROLLBACK');
+        $origOrderTotal = isset($metaData['cryptapi_order_total']) ? $metaData['cryptapi_order_total'] : null;
+        $freshOrderTotal = isset($fresh['cryptapi_order_total']) ? $fresh['cryptapi_order_total'] : null;
+        $quoteApplied = false;
 
-            return;
+        if ($quote !== null && $freshOrderTotal === $origOrderTotal && cryptapi::canRequote($fresh)) {
+            $previous = CryptAPIHelper::positive_amount(isset($fresh['cryptapi_total']) ? $fresh['cryptapi_total'] : null, 8);
+            if ($previous !== null) {
+                $fresh['cryptapi_previous_total'] = $previous;
+                $fresh['cryptapi_previous_total_until'] = time() + 300;
+            }
+
+            $fresh['cryptapi_total'] = $quote;
+            unset($fresh['cryptapi_total_unavailable']);
+            $quoteApplied = true;
         }
 
-        $fresh['cryptapi_total'] = $quote;
-        unset($fresh['cryptapi_total_unavailable']);
-
-        // The QR code was built from the history read in step 1; skip it if
-        // a callback has changed the history since (the callback sets its own).
+        // The QR code was built from the history and total read in step 1; skip
+        // it if a callback or another total change updated them since.
         $freshHistory = isset($fresh['cryptapi_history']) ? $fresh['cryptapi_history'] : [];
-        if ($qrCode !== null && $freshHistory == $history) {
+        $qrApplied = false;
+        if ($qrCode !== null && $freshHistory == $history && $freshOrderTotal === $origOrderTotal
+            && ($quote === null || $quoteApplied)) {
             $fresh['cryptapi_qr_code_value'] = $qrCode;
+            $qrApplied = true;
         }
 
-        cryptapi::savePaymentRow($db, $orderId, $fresh);
+        if ($quoteApplied || $qrApplied) {
+            cryptapi::savePaymentRow($db, $orderId, $fresh);
+        } else {
+            $db->execute('ROLLBACK');
+        }
     }
 
     /**
@@ -1453,9 +1651,9 @@ class cryptapi extends PaymentModule
      * Marks the order paid when its confirmed payments already cover the
      * total. The callback normally does this, but a re-quote can lower the
      * total below what was paid after the last callback, and then no callback
-     * comes to settle the order. Only an order still waiting for payment, and
-     * under the payment row lock, like the callback, so the two can't both
-     * finalize it.
+     * comes to settle the order. Only an order still waiting for payment and
+     * never paid before, and under the payment row lock, like the callback,
+     * so the two can't both finalize it.
      */
     public static function settleIfCovered($orderId)
     {
@@ -1477,11 +1675,11 @@ class cryptapi extends PaymentModule
             return false;
         }
 
+        Cache::clean('objectmodel_Order_' . $orderId . '_*');
         $order = new Order($orderId);
-        $waiting = (int) Configuration::get(self::CRYPTAPI_WAITING);
 
-        if (!Validate::isLoadedObject($order) || (int) $order->getCurrentState() !== $waiting
-            || !cryptapi::isCovered($metaData)) {
+        if (!Validate::isLoadedObject($order) || !cryptapi::isWaitingForPayment($order->getCurrentState(), $metaData)
+            || $order->hasBeenPaid() || !cryptapi::isCovered($metaData)) {
             $db->execute('ROLLBACK');
 
             return false;
@@ -1504,7 +1702,7 @@ class cryptapi extends PaymentModule
         PrestaShopLogger::addLog('CryptAPI: order finalized as paid: confirmed payments cover the updated total', 1, null, 'Order', $orderId, true);
 
         try {
-            $orderHistory->sendEmail($order);
+            $orderHistory->sendEmail(new Order($orderId));
         } catch (\Throwable $e) {
             PrestaShopLogger::addLog('CryptAPI: order state saved but confirmation email failed: ' . $e->getMessage(), 2, null, 'Order', $orderId, true);
         }
@@ -1731,7 +1929,8 @@ class cryptapi extends PaymentModule
         }
         $history = isset($metaData['cryptapi_history']) ? $metaData['cryptapi_history'] : [];
 
-        $expired = !empty($metaData['cryptapi_expired']) && (int) $order->getCurrentState() === (int) Configuration::get(self::CRYPTAPI_WAITING);
+        $expired = (!empty($metaData['cryptapi_expired']) || (!empty($history) && cryptapi::isExpired($metaData)))
+            && cryptapi::isWaitingForPayment($order->getCurrentState(), $metaData);
 
         unset($metaData['cryptapi_history'], $metaData['cryptapi_expired']);
 

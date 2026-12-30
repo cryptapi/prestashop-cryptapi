@@ -291,7 +291,7 @@ class CryptAPIHelper
 
         $response = CryptAPIHelper::_request($coin, 'estimate', $params);
 
-        if ($response->status == 'success') {
+        if (isset($response->status) && $response->status == 'success' && isset($response->estimated_cost_currency)) {
             return $response->estimated_cost_currency;
         }
 

@@ -231,7 +231,22 @@ The easiest and fastest way is via our live chat on our [website](https://crypta
 #### 2.0.1
 * Bugfixes
 
+#### 2.0.2
+* Partly paid orders now wait for your review when the time to pay runs out
+* Late payments no longer complete an order and are logged for your review
+* The time to pay now also applies to orders with backordered items
+* Payments that arrive within 5 minutes of a price update are now accepted at the previous price
+* If you change the total of an unpaid order, the amount to pay now changes with it
+* Payments that are too large or arrive twice are now logged for your review
+* Fixed orders that stayed unpaid after a price update
+* Fixed shipped orders that went back to "Payment accepted"
+* The "Payment accepted" email now includes the invoice
+* The blockchain fee now uses the customer's currency
+* Translation updates
+* Minor bugfixes
+
 ### Upgrade Notice
+* From 2.0.2, partly paid orders wait for your review when the time to pay runs out, and late payments no longer complete an order. To accept payments at any time, set "Order cancelation timeout" to "Never".
 * From 2.0.0, the "QR Code by default" setting is gone. QR codes now appear automatically while payment is due.
 * If your theme has its own copy of `payment_success.tpl`, update it from the one in 2.0.0.
 * From 1.5.0, the settings page shows a domain verification notice until you click "I've verified my domain, hide this notice". If you haven't verified your domain yet, see [Do I need to verify my domain?](#do-i-need-to-verify-my-domain)

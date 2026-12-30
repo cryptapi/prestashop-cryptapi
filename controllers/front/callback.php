@@ -90,11 +90,14 @@ class CryptAPICallbackModuleFrontController extends ModuleFrontController
 
         try {
             $rows = $db->executeS(
-                'SELECT `response` FROM `' . _DB_PREFIX_ . 'cryptapi_order` WHERE order_id=' . $orderId . ' LIMIT 1 FOR UPDATE'
+                'SELECT `response` FROM `' . _DB_PREFIX_ . 'cryptapi_order` WHERE order_id=' . $orderId . ' LIMIT 1 FOR UPDATE',
+                true,
+                false
             );
             $row = !empty($rows) ? $rows[0] : null;
 
             if (empty($row) || empty($row['response'])) {
+                $db->execute('ROLLBACK');
                 PrestaShopLogger::addLog(
                     'CryptAPI: callback for unknown order (no cryptapi_order row)',
                     2,
@@ -103,12 +106,12 @@ class CryptAPICallbackModuleFrontController extends ModuleFrontController
                     $orderId,
                     true
                 );
-                $db->execute('ROLLBACK');
                 exit('*ok*');
             }
 
             $metaData = json_decode($row['response'], true);
             if (!is_array($metaData)) {
+                $db->execute('ROLLBACK');
                 PrestaShopLogger::addLog(
                     'CryptAPI: cryptapi_order.response is not valid JSON',
                     3,
@@ -117,7 +120,6 @@ class CryptAPICallbackModuleFrontController extends ModuleFrontController
                     $orderId,
                     true
                 );
-                $db->execute('ROLLBACK');
                 exit('*ok*');
             }
 
@@ -131,6 +133,7 @@ class CryptAPICallbackModuleFrontController extends ModuleFrontController
             $givenNonce = isset($callback['nonce']) ? (string) $callback['nonce'] : '';
 
             if ($expectedNonce === '' || !hash_equals($expectedNonce, $givenNonce)) {
+                $db->execute('ROLLBACK');
                 PrestaShopLogger::addLog(
                     'CryptAPI: callback nonce mismatch (order=' . $orderId . ')',
                     3,
@@ -139,11 +142,11 @@ class CryptAPICallbackModuleFrontController extends ModuleFrontController
                     $orderId,
                     true
                 );
-                $db->execute('ROLLBACK');
                 header('HTTP/1.1 401 Unauthorized');
                 exit('*invalid nonce*');
             }
 
+            Cache::clean('objectmodel_Order_' . $orderId . '_*');
             $order = new Order($orderId);
 
             // Treat every terminal / post-paid state as "already handled" so a
@@ -152,11 +155,12 @@ class CryptAPICallbackModuleFrontController extends ModuleFrontController
             // changeIdOrderState(PS_OS_PAYMENT) on a refunded order would wrongly
             // flip it back to PAID.
             $currentState = (int) $order->getCurrentState();
-            $orderPaid = $currentState === (int) Configuration::get('PS_OS_PAYMENT');
+            $orderPaid = cryptapi::isOrderPaid($order);
             $orderCanceled = $currentState === (int) Configuration::get('PS_OS_CANCELED');
             $orderRefunded = $currentState === (int) Configuration::get('PS_OS_REFUND');
 
             if ($callback['coin'] !== $metaData['cryptapi_currency']) {
+                $db->execute('ROLLBACK');
                 PrestaShopLogger::addLog(
                     'CryptAPI: callback coin mismatch (expected=' . $metaData['cryptapi_currency'] . ' received=' . substr((string) $callback['coin'], 0, 16) . ')',
                     2,
@@ -165,11 +169,12 @@ class CryptAPICallbackModuleFrontController extends ModuleFrontController
                     $orderId,
                     true
                 );
-                $db->execute('ROLLBACK');
                 exit('*ok*');
             }
 
             if ($orderPaid || $orderCanceled || $orderRefunded) {
+                $db->execute('ROLLBACK');
+
                 if ($orderCanceled) {
                     PrestaShopLogger::addLog(
                         'CryptAPI: payment received for a cancelled order; please review it (txid_in=' . substr((string) $callback['txid_in'], 0, 80) . ')',
@@ -179,9 +184,23 @@ class CryptAPICallbackModuleFrontController extends ModuleFrontController
                         $orderId,
                         true
                     );
+                } else {
+                    $historyDb = isset($metaData['cryptapi_history']) && is_array($metaData['cryptapi_history']) ? $metaData['cryptapi_history'] : [];
+                    $uuid = (string) $callback['uuid'];
+                    $knownConfirmed = !empty($historyDb[$uuid]) && isset($historyDb[$uuid]['pending']) && (int) $historyDb[$uuid]['pending'] === 0;
+
+                    if ((string) $callback['pending'] === '0' && !$knownConfirmed) {
+                        PrestaShopLogger::addLog(
+                            'CryptAPI: payment received for an order that is already paid; please review it (txid_in=' . substr((string) $callback['txid_in'], 0, 80) . ')',
+                            2,
+                            null,
+                            'Order',
+                            $orderId,
+                            false
+                        );
+                    }
                 }
 
-                $db->execute('ROLLBACK');
                 exit('*ok*');
             }
 
@@ -196,7 +215,16 @@ class CryptAPICallbackModuleFrontController extends ModuleFrontController
             }
             $historyDb = isset($metaData['cryptapi_history']) ? $metaData['cryptapi_history'] : [];
 
+            // Pre-update orders didn't save cryptapi_timeout. Record it on the
+            // first payment for normal waiting orders so a late first payment
+            // can't exempt its own order; old backordered orders stay without
+            // one so they keep no limit and are not re-quoted.
+            if (empty($historyDb) && !isset($metaData['cryptapi_timeout']) && cryptapi::isWaitingForPayment($currentState, $metaData)) {
+                $metaData['cryptapi_timeout'] = cryptapi::orderTimeout();
+            }
+
             $isNewUuid = empty($historyDb[$callback['uuid']]);
+            $wasConfirmed = !$isNewUuid && isset($historyDb[$callback['uuid']]['pending']) && (int) $historyDb[$callback['uuid']]['pending'] === 0;
 
             if ($isNewUuid) {
                 // In the order's currency, like cryptapi_total_fiat and
@@ -214,11 +242,14 @@ class CryptAPICallbackModuleFrontController extends ModuleFrontController
                     'value_paid_fiat' => $fiat_conversion,
                     'pending' => $callback['pending'],
                 ];
-            } else {
+            } elseif ((int) $historyDb[$callback['uuid']]['pending'] !== 0) {
+                // A confirmed payment never goes back to pending.
                 $historyDb[$callback['uuid']]['pending'] = $callback['pending'];
             }
 
             $metaData['cryptapi_history'] = $historyDb;
+
+            cryptapi::syncOrderTotal($metaData, $order->total_paid);
 
             // A failed rate refresh in 1.5.0 and earlier saved an empty total,
             // bcmath reads "" as 0, and the next callback (even a pending one
@@ -262,7 +293,9 @@ class CryptAPICallbackModuleFrontController extends ModuleFrontController
                 $remaining = $calc['remaining'];
                 $remainingPending = $calc['remaining_pending'];
 
-                $shouldFinalize = bccomp($remainingPending, '0', 8) <= 0 && bccomp($remaining, '0', 8) <= 0;
+                $newlyConfirmed = (string) $callback['pending'] === '0' && !$wasConfirmed;
+                $shouldFinalize = bccomp($remainingPending, '0', 8) <= 0 && bccomp($remaining, '0', 8) <= 0
+                    && ($newlyConfirmed || !$order->hasBeenPaid());
             }
 
             $expired = $cryptoTotal !== null && !$shouldFinalize && cryptapi::isExpired($metaData);
@@ -321,6 +354,17 @@ class CryptAPICallbackModuleFrontController extends ModuleFrontController
                     $orderId,
                     true
                 );
+
+                if (cryptapi::isOverpaid($historyDb, $cryptoTotal, $minTx)) {
+                    PrestaShopLogger::addLog(
+                        'CryptAPI: the customer paid more than the order total. Please review the payments received.',
+                        2,
+                        null,
+                        'Order',
+                        $orderId,
+                        true
+                    );
+                }
             }
 
             $db->execute('COMMIT');
@@ -339,8 +383,8 @@ class CryptAPICallbackModuleFrontController extends ModuleFrontController
 
         if ($pendingEmail !== null && isset($order)) {
             try {
-                $pendingEmail->sendEmail($order);
-            } catch (Exception $e) {
+                $pendingEmail->sendEmail(new Order($orderId));
+            } catch (\Throwable $e) {
                 PrestaShopLogger::addLog(
                     'CryptAPI: order state saved but confirmation email failed: ' . $e->getMessage(),
                     2,
